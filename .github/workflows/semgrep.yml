@@ -1,0 +1,36 @@
+# Semgrep OSS engine only: no token, no metrics, no code upload. Rules come from the public registry.
+# Fails only on findings that the change adds (--baseline-commit).
+name: semgrep
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    container: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Semgrep (new findings only)
+        env:
+          BEFORE: ${{ github.event.before }}
+        # HEAD^1 is the base branch on a pull_request merge commit; a push compares with the old tip.
+        # --severity drops INFO audit notes (every unsafe block, env::args, temp_dir).
+        # The actix rule is excluded: no repo uses actix, and it flags any function that opens a path.
+        run: |
+          git config --global --add safe.directory "$PWD"
+          base=$(git rev-parse --verify -q "$BEFORE^{commit}" || git rev-parse HEAD^1)
+          semgrep scan --config p/rust --config p/secrets \
+            --severity WARNING --severity ERROR \
+            --exclude-rule rust.actix.path-traversal.tainted-path.tainted-path \
+            --metrics=off --disable-version-check --error --baseline-commit "$base" .
