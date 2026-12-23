@@ -26,11 +26,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
         # HEAD^1 is the base branch on a pull_request merge commit; a push compares with the old tip.
         # --severity drops INFO audit notes (every unsafe block, env::args, temp_dir).
-        # The actix rule is excluded: no repo uses actix, and it flags any function that opens a path.
         run: |
           git config --global --add safe.directory "$PWD"
           base=$(git rev-parse --verify -q "$BEFORE^{commit}" || git rev-parse HEAD^1)
           semgrep scan --config p/rust --config p/secrets \
             --severity WARNING --severity ERROR \
-            --exclude-rule rust.actix.path-traversal.tainted-path.tainted-path \
             --metrics=off --disable-version-check --error --baseline-commit "$base" .
