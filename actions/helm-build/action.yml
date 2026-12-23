@@ -1,9 +1,7 @@
 name: helm-build
 description: >
-  Lint, template-check, package and (optionally) push a Helm chart. Generic
-  version of the local enshrouded helm-build action — takes the template
-  check's values files as an input instead of hardcoding one chart's test
-  values.
+  Lint, template-check, package and (optionally) push a Helm chart. Takes
+  the template check's values files as an input instead of hardcoding one chart's test values.
 inputs:
   chart-path:
     description: 'Path to the Helm chart directory.'
