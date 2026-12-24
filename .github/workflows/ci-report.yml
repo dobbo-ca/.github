@@ -32,8 +32,14 @@ jobs:
           RESULTS: ${{ inputs.results }}
         with:
           script: |
-            const bad = Object.entries(JSON.parse(process.env.RESULTS))
+            const needs = JSON.parse(process.env.RESULTS);
+            const bad = Object.entries(needs)
               .filter(([, j]) => !['success', 'skipped'].includes(j.result)).map(([name]) => name);
+            if (needs.gate?.result !== 'success') bad.push('gate');
+            // Code changed but nothing ran: a wrong `if:` in the caller, not a pass.
+            else if (needs.gate.outputs.code === 'true' &&
+                     !Object.entries(needs).some(([n, j]) => n !== 'gate' && j.result === 'success'))
+              bad.push('no job ran for a code change');
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: process.env.SHA, context: 'ci',
               state: bad.length ? 'failure' : 'success',

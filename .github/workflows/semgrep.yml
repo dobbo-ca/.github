@@ -34,11 +34,16 @@ jobs:
       - name: Semgrep (new findings only)
         env:
           BEFORE: ${{ inputs.base || github.event.before }}
+          GIVEN_BASE: ${{ inputs.base }}
         # merge-base with the PR base (/ci) or the old tip (push); HEAD^1 is the base on a merge commit.
         # --severity drops INFO audit notes (every unsafe block, env::args, temp_dir).
         run: |
           git config --global --add safe.directory "$PWD"
-          base=$(git merge-base "$BEFORE" HEAD 2>/dev/null || git rev-parse HEAD^1)
+          base=$(git merge-base "$BEFORE" HEAD 2>/dev/null) || {
+            # A /ci run names its baseline: never fall back to scanning less.
+            [ -z "$GIVEN_BASE" ] || { echo "cannot resolve baseline $GIVEN_BASE" >&2; exit 1; }
+            base=$(git rev-parse HEAD^1)
+          }
           semgrep scan --config p/rust --config p/secrets \
             --severity WARNING --severity ERROR \
             --metrics=off --disable-version-check --error --baseline-commit "$base" .

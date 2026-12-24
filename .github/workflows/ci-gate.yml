@@ -1,6 +1,13 @@
 # First job of a repo's /ci workflow (issue_comment). Decides if the comment may
 # start CI, pins the PR head SHA, reports what changed, sets status "ci" pending.
-# Every job here is skipped unless the comment is /ci from a trusted author.
+#
+# Who: "/ci" from a user with write access. A fork PR needs "/ci <head sha>" (12+ hex),
+# so the code that runs is the code that was reviewed.
+# What changed: the head against the default branch, whatever the PR base is, so a
+# status cannot be earned against another base and then reused.
+#
+# Callers: never name a job "ci"; no workflow-level concurrency (any comment would
+# cancel a run): set it on the jobs that need the gate.
 name: ci-gate
 
 on:
@@ -25,7 +32,7 @@ on:
         description: '"true" when anything but docs changed'
         value: ${{ jobs.gate.outputs.code }}
       hit:
-        description: 'JSON {"name": bool} for the filters'
+        description: 'JSON {"name": "true"|"false"} for the filters'
         value: ${{ jobs.gate.outputs.hit }}
 
 permissions: {}
@@ -34,11 +41,11 @@ jobs:
   gate:
     if: >-
       github.event.issue.pull_request &&
-      (github.event.comment.body == '/ci' || startsWith(github.event.comment.body, '/ci ')) &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      (github.event.comment.body == '/ci' || startsWith(github.event.comment.body, '/ci '))
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
       statuses: write
     outputs:
@@ -54,26 +61,32 @@ jobs:
           FILTERS: ${{ inputs.filters }}
         with:
           script: |
-            const pull_number = context.issue.number;
-            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number });
-            const fork = pr.head.repo?.full_name !== pr.base.repo.full_name;
-            // A fork can push between the review and this run.
-            if (fork && !(new Date(pr.head.repo?.pushed_at) <= new Date(context.payload.comment.created_at)))
-              return core.setFailed('the fork moved after the comment: review it, then post /ci again');
+            const comment = context.payload.comment;
+            // Not author_association: GitHub hides private org membership there.
+            const { data: who } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: comment.user.login });
+            if (!['admin', 'write'].includes(who.permission))
+              return core.setFailed(`${comment.user.login} has no write access`);
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
             const sha = pr.head.sha;
+            const fork = pr.head.repo?.full_name !== pr.base.repo.full_name;
+            const want = comment.body.trim().split(/\s+/)[1]?.toLowerCase();
+            if (fork && !(want?.length >= 12 && sha.startsWith(want)))
+              return core.setFailed(`fork PR: review it, then post "/ci ${sha.slice(0, 12)}" if that is the commit you reviewed`);
+            const { data: diff } = await github.rest.repos.compareCommitsWithBasehead({
+              ...context.repo, basehead: `${context.payload.repository.default_branch}...${sha}`, per_page: 1,
+            });
+            const files = (diff.files ?? []).flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+            // The compare API lists at most 300 files: past that, everything counts as changed.
+            const all = !diff.files || diff.files.length >= 300;
+            const hit = {};
+            for (const [name, re] of Object.entries(JSON.parse(process.env.FILTERS)))
+              hit[name] = String(all || files.some(f => new RegExp(re).test(f)));
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha, state: 'pending', context: 'ci',
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             });
-            const list = await github.paginate(github.rest.pulls.listFiles, { ...context.repo, pull_number, per_page: 100 });
-            const files = list.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
-            // The API lists at most 3000 files: past that, everything counts as changed.
-            const all = list.length >= 3000;
-            const hit = {};
-            for (const [name, re] of Object.entries(JSON.parse(process.env.FILTERS)))
-              hit[name] = all || files.some(f => new RegExp(re).test(f));
             core.setOutput('sha', sha);
-            core.setOutput('base', pr.base.sha);
+            core.setOutput('base', diff.merge_base_commit.sha);
             core.setOutput('fork', String(fork));
             core.setOutput('code', String(all || files.some(f => !/\.md$|^docs\/|^LICENSE[^\/]*$/.test(f))));
             core.setOutput('hit', JSON.stringify(hit));
