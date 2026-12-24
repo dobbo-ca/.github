@@ -1,0 +1,43 @@
+# Last job of a repo's /ci workflow: writes the final "ci" status on the PR head.
+# The caller runs it with: if: !cancelled() && needs.gate.outputs.sha != ''
+# "ci" is the only required check, so skipped jobs never leave a PR pending.
+name: ci-report
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-24.04
+      sha:
+        type: string
+        required: true
+      results:
+        description: toJSON(needs)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          SHA: ${{ inputs.sha }}
+          RESULTS: ${{ inputs.results }}
+        with:
+          script: |
+            const bad = Object.entries(JSON.parse(process.env.RESULTS))
+              .filter(([, j]) => !['success', 'skipped'].includes(j.result)).map(([name]) => name);
+            await github.rest.repos.createCommitStatus({
+              ...context.repo, sha: process.env.SHA, context: 'ci',
+              state: bad.length ? 'failure' : 'success',
+              description: bad.length ? `failed: ${bad.join(', ')}`.slice(0, 140) : 'all jobs passed or not needed',
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });
+            if (bad.length) core.setFailed(`failed: ${bad.join(', ')}`);
