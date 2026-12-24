@@ -8,6 +8,14 @@ on:
       runner:
         type: string
         default: ubuntu-24.04
+      ref:
+        description: commit to scan (a /ci run passes the PR head)
+        type: string
+        default: ''
+      base:
+        description: baseline commit (a /ci run passes the PR base)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -21,14 +29,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Semgrep (new findings only)
         env:
-          BEFORE: ${{ github.event.before }}
-        # HEAD^1 is the base branch on a pull_request merge commit; a push compares with the old tip.
+          BEFORE: ${{ inputs.base || github.event.before }}
+        # merge-base with the PR base (/ci) or the old tip (push); HEAD^1 is the base on a merge commit.
         # --severity drops INFO audit notes (every unsafe block, env::args, temp_dir).
         run: |
           git config --global --add safe.directory "$PWD"
-          base=$(git rev-parse --verify -q "$BEFORE^{commit}" || git rev-parse HEAD^1)
+          base=$(git merge-base "$BEFORE" HEAD 2>/dev/null || git rev-parse HEAD^1)
           semgrep scan --config p/rust --config p/secrets \
             --severity WARNING --severity ERROR \
             --metrics=off --disable-version-check --error --baseline-commit "$base" .
